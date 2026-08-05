@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <charconv>
 
 namespace ASTImpl {
 
@@ -22,42 +23,13 @@ enum ExprPrecedence {
     EP_END,
 };
 
-// a bit is set when the parentheses are needed
 enum PrecedenceRule {
-    PR_NONE = 0b00,                // never needed
-    PR_LEFT = 0b01,                // needed for a left child
-    PR_RIGHT = 0b10,               // needed for a right child
-    PR_BOTH = PR_LEFT | PR_RIGHT,  // needed for both children
+    PR_NONE = 0b00,
+    PR_LEFT = 0b01,
+    PR_RIGHT = 0b10,
+    PR_BOTH = PR_LEFT | PR_RIGHT,
 };
 
-// PRECEDENCE_RULES[parent][child] determines if parentheses need
-// to be inserted between a parent and a child of specific precedences;
-// for some nodes rules are different for left and right children:
-// (X c Y) p Z  vs  X p (Y c Z)
-//
-// The interesting cases are the ones where removing the parens would change the AST.
-// It may happen when our precedence rules for parentheses are different from
-// the grammatic precedence of operations.
-//
-// Case analysis:
-// A + (B + C) - always okay (nothing of lower grammatic precedence could have been written to the
-// right)
-//    (e.g. if we had A + (B + C) / D, it wouldn't parse in a way
-//    that woudld have given us A + (B + C) as a subexpression to deal with)
-// A + (B - C) - always okay (nothing of lower grammatic precedence could have been written to the
-// right) A - (B + C) - never okay A - (B - C) - never okay A * (B * C) - always okay (the parent
-// has the highest grammatic precedence) A * (B / C) - always okay (the parent has the highest
-// grammatic precedence) A / (B * C) - never okay A / (B / C) - never okay
-// -(A + B) - never okay
-// -(A - B) - never okay
-// -(A * B) - always okay (the resulting binary op has the highest grammatic precedence)
-// -(A / B) - always okay (the resulting binary op has the highest grammatic precedence)
-// +(A + B) - **sometimes okay** (e.g. parens in +(A + B) / C are **not** optional)
-//     (currently in the table we're always putting in the parentheses)
-// +(A - B) - **sometimes okay** (same)
-//     (currently in the table we're always putting in the parentheses)
-// +(A * B) - always okay (the resulting binary op has the highest grammatic precedence)
-// +(A / B) - always okay (the resulting binary op has the highest grammatic precedence)
 constexpr PrecedenceRule PRECEDENCE_RULES[EP_END][EP_END] = {
     /* EP_ADD */ {PR_NONE, PR_NONE, PR_NONE, PR_NONE, PR_NONE, PR_NONE},
     /* EP_SUB */ {PR_RIGHT, PR_RIGHT, PR_NONE, PR_NONE, PR_NONE, PR_NONE},
@@ -72,13 +44,13 @@ public:
     virtual ~Expr() = default;
     virtual void Print(std::ostream& out) const = 0;
     virtual void DoPrintFormula(std::ostream& out, ExprPrecedence precedence) const = 0;
-    virtual double Evaluate(/*добавьте сюда нужные аргументы*/ args) const = 0;
+    virtual double Evaluate(const SheetInterface& sheet) const = 0;
 
-    // higher is tighter
     virtual ExprPrecedence GetPrecedence() const = 0;
 
     void PrintFormula(std::ostream& out, ExprPrecedence parent_precedence,
-                      bool right_child = false) const {
+        bool right_child = false) const 
+    {
         auto precedence = GetPrecedence();
         auto mask = right_child ? PR_RIGHT : PR_LEFT;
         bool parens_needed = PRECEDENCE_RULES[parent_precedence][precedence] & mask;
@@ -106,10 +78,7 @@ public:
 
 public:
     explicit BinaryOpExpr(Type type, std::unique_ptr<Expr> lhs, std::unique_ptr<Expr> rhs)
-        : type_(type)
-        , lhs_(std::move(lhs))
-        , rhs_(std::move(rhs)) {
-    }
+        : type_(type), lhs_(std::move(lhs)), rhs_(std::move(rhs)) {}
 
     void Print(std::ostream& out) const override {
         out << '(' << static_cast<char>(type_) << ' ';
@@ -136,14 +105,36 @@ public:
             case Divide:
                 return EP_DIV;
             default:
-                // have to do this because VC++ has a buggy warning
+                // Ветка недостижима, но нужна компилятору
                 assert(false);
                 return static_cast<ExprPrecedence>(INT_MAX);
         }
     }
 
-    double Evaluate(/*добавьте нужные аргументы*/) const override {
-			// Скопируйте ваше решение из предыдущих уроков.
+    double Evaluate(const SheetInterface& sheet) const override {
+        const double lhs_val = lhs_->Evaluate(sheet);
+        const double rhs_val = rhs_->Evaluate(sheet);
+
+        // Деление на ноль запрещено
+        if (type_== Divide && rhs_val == 0.0) {
+            throw FormulaError(FormulaError::Category::Arithmetic);
+        }
+
+        double res;
+        switch (type_) {
+            case Add:      res = lhs_val + rhs_val; break;
+            case Subtract: res = lhs_val - rhs_val; break;
+            case Multiply: res = lhs_val * rhs_val; break;
+            case Divide:   res = lhs_val / rhs_val; break; 
+            default: 
+                throw FormulaError(FormulaError::Category::Arithmetic);
+        }
+
+        if (!std::isfinite(res)) {
+            throw FormulaError(FormulaError::Category::Arithmetic);
+        }
+
+        return res;
     }
 
 private:
@@ -161,9 +152,7 @@ public:
 
 public:
     explicit UnaryOpExpr(Type type, std::unique_ptr<Expr> operand)
-        : type_(type)
-        , operand_(std::move(operand)) {
-    }
+        : type_(type), operand_(std::move(operand)) {}
 
     void Print(std::ostream& out) const override {
         out << '(' << static_cast<char>(type_) << ' ';
@@ -180,8 +169,21 @@ public:
         return EP_UNARY;
     }
 
-    double Evaluate(/*добавьте нужные аргументы*/ args) const override {
-        // Скопируйте ваше решение из предыдущих уроков.
+    double Evaluate(const SheetInterface& sheet) const override {
+        const double val = operand_->Evaluate(sheet);
+
+        double res;
+        switch (type_) {
+            case UnaryPlus:  res = +val; break;
+            case UnaryMinus: res = -val; break;
+            default:
+               throw FormulaError(FormulaError::Category::Arithmetic);
+        }
+
+        if (!std::isfinite(res)) {
+            throw FormulaError(FormulaError::Category::Arithmetic);
+        }
+        return res;
     }
 
 private:
@@ -189,17 +191,39 @@ private:
     std::unique_ptr<Expr> operand_;
 };
 
-class CellExpr final : public Expr {
+class NumberExpr final : public Expr {
 public:
-    explicit CellExpr(const Position* cell)
-        : cell_(cell) {
-    }
+    explicit NumberExpr(double value) : value_(value) {}
 
     void Print(std::ostream& out) const override {
-        if (!cell_->IsValid()) {
+        out << value_;
+    }
+
+    void DoPrintFormula(std::ostream& out, ExprPrecedence /* precedence */) const override {
+        out << value_;
+    }
+
+    ExprPrecedence GetPrecedence() const override {
+        return EP_ATOM;
+    }
+
+    double Evaluate(const SheetInterface& sheet) const override {
+        return value_;
+    }
+
+private:
+    double value_;
+};
+
+class CellExpr final : public Expr {
+public:
+    explicit CellExpr(const Position pos) : pos_(std::move(pos)) {}
+
+    void Print(std::ostream& out) const override {
+        if (!pos_.IsValid()) {
             out << FormulaError::Category::Ref;
         } else {
-            out << cell_->ToString();
+            out << pos_.ToString();
         }
     }
 
@@ -211,44 +235,43 @@ public:
         return EP_ATOM;
     }
 
-    double Evaluate(/*добавьте нужные аргументы*/ args) const override {
-        // реализуйте метод.
+    double Evaluate(const SheetInterface& sheet) const override {
+        const CellInterface* cell = sheet.GetCell(pos_);
+        if (!cell) return 0.0;
+
+        auto value = cell->GetValue();
+        if (std::holds_alternative<double>(value)) {
+            return std::get<double>(value);
+        }
+        if (std::holds_alternative<FormulaError>(value)) {
+            throw std::get<FormulaError>(value);
+        }
+        if (std::holds_alternative<std::string>(value)) {
+            const std::string& text = std::get<std::string>(value);
+
+            if (text == "") return 0.0;
+            
+            double value;
+            auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+            if (ec != std::errc() || ptr != text.data() + text.size()) {
+                throw FormulaError(FormulaError::Category::Value);
+            }
+
+            return value;
+        }
+
+        throw FormulaError(FormulaError::Category::Value);
     }
 
 private:
-    const Position* cell_;
-};
-
-class NumberExpr final : public Expr {
-public:
-    explicit NumberExpr(double value)
-        : value_(value) {
-    }
-
-    void Print(std::ostream& out) const override {
-        out << value_;
-    }
-
-    void DoPrintFormula(std::ostream& out, ExprPrecedence /* precedence */) const override {
-        out << value_;
-    }
-
-    ExprPrecedence GetPrecedence() const override {
-        return EP_ATOM;
-    }
-
-    double Evaluate(/*добавьте нужные аргументы*/ args) const override {
-        return value_;
-    }
-
-private:
-    double value_;
+    const Position pos_; // Position* -> Position
 };
 
 class ParseASTListener final : public FormulaBaseListener {
 public:
     std::unique_ptr<Expr> MoveRoot() {
         assert(args_.size() == 1);
+
         auto root = std::move(args_.front());
         args_.clear();
 
@@ -279,11 +302,12 @@ public:
 
     void exitLiteral(FormulaParser::LiteralContext* ctx) override {
         double value = 0;
-        auto valueStr = ctx->NUMBER()->getSymbol()->getText();
-        std::istringstream in(valueStr);
+        auto value_str = ctx->NUMBER()->getSymbol()->getText();
+
+        std::istringstream in(value_str);
         in >> value;
         if (!in) {
-            throw ParsingError("Invalid number: " + valueStr);
+            throw ParsingError("Invalid number: " + value_str);
         }
 
         auto node = std::make_unique<NumberExpr>(value);
@@ -292,14 +316,16 @@ public:
 
     void exitCell(FormulaParser::CellContext* ctx) override {
         auto value_str = ctx->CELL()->getSymbol()->getText();
-        auto value = Position::FromString(value_str);
-        if (!value.IsValid()) {
+
+        auto pos = Position::FromString(value_str);
+        if (!pos.IsValid()) {
             throw FormulaException("Invalid position: " + value_str);
         }
-
-        cells_.push_front(value);
-        auto node = std::make_unique<CellExpr>(&cells_.front());
+        
+        auto node = std::make_unique<CellExpr>(pos);
         args_.push_back(std::move(node));
+
+        cells_.push_front(pos);
     }
 
     void exitBinaryOp(FormulaParser::BinaryOpContext* ctx) override {
@@ -335,16 +361,36 @@ private:
     std::forward_list<Position> cells_;
 };
 
-class BailErrorListener : public antlr4::BaseErrorListener {
+class LexerBailErrorListener : public antlr4::BaseErrorListener {
 public:
-    void syntaxError(antlr4::Recognizer* /* recognizer */, antlr4::Token* /* offendingSymbol */,
-                     size_t /* line */, size_t /* charPositionInLine */, const std::string& msg,
-                     std::exception_ptr /* e */
-                     ) override {
+    void syntaxError(
+        antlr4::Recognizer*, // recognizer
+        antlr4::Token*,      // offendingSymbol
+        size_t,              // line
+        size_t,              // charPositionInLine
+        const std::string& msg,
+        std::exception_ptr   // e
+    ) override {
+        bool DBG = false;
+        if (DBG) std::cout << "  DBG: BailErrorListener::syntaxError()\n";
+
         throw ParsingError("Error when lexing: " + msg);
     }
 };
 
+class ParserErrorListener : public antlr4::BaseErrorListener {
+public:
+    void syntaxError(
+        antlr4::Recognizer*,
+        antlr4::Token*,
+        size_t line,
+        size_t charPositionInLine,
+        const std::string& msg,
+        std::exception_ptr
+    ) override {
+        throw ParsingError("Error when parsing: " + msg);
+    }
+};
 }  // namespace
 }  // namespace ASTImpl
 
@@ -354,17 +400,18 @@ FormulaAST ParseFormulaAST(std::istream& in) {
     ANTLRInputStream input(in);
 
     FormulaLexer lexer(&input);
-    ASTImpl::BailErrorListener error_listener;
+    ASTImpl::LexerBailErrorListener lexer_error_listener;
     lexer.removeErrorListeners();
-    lexer.addErrorListener(&error_listener);
+    lexer.addErrorListener(&lexer_error_listener);
 
     CommonTokenStream tokens(&lexer);
 
     FormulaParser parser(&tokens);
-    auto error_handler = std::make_shared<BailErrorStrategy>();
-    parser.setErrorHandler(error_handler);
-    parser.removeErrorListeners();
 
+    ASTImpl::ParserErrorListener parser_error_listener;
+    parser.removeErrorListeners();
+    parser.addErrorListener(&parser_error_listener);
+    
     tree::ParseTree* tree = parser.main();
     ASTImpl::ParseASTListener listener;
     tree::ParseTreeWalker::DEFAULT.walk(&listener, tree);
@@ -377,28 +424,30 @@ FormulaAST ParseFormulaAST(const std::string& in_str) {
     return ParseFormulaAST(in);
 }
 
+void FormulaAST::Print(std::ostream& out) const {
+    root_expr_->Print(out);
+}
+
 void FormulaAST::PrintCells(std::ostream& out) const {
     for (auto cell : cells_) {
         out << cell.ToString() << ' ';
     }
 }
 
-void FormulaAST::Print(std::ostream& out) const {
-    root_expr_->Print(out);
-}
-
 void FormulaAST::PrintFormula(std::ostream& out) const {
     root_expr_->PrintFormula(out, ASTImpl::EP_ATOM);
 }
 
-double FormulaAST::Execute(/*добавьте нужные аргументы*/ args) const {
-    return root_expr_->Evaluate(/*добавьте нужные аргументы*/ args);
+double FormulaAST::Execute(const SheetInterface& sheet) const {
+    if (!root_expr_) {
+        throw FormulaException("Empty formula AST handler");
+    }
+    return root_expr_->Evaluate(sheet);
 }
 
-FormulaAST::FormulaAST(std::unique_ptr<ASTImpl::Expr> root_expr, std::forward_list<Position> cells)
-    : root_expr_(std::move(root_expr))
-    , cells_(std::move(cells)) {
-    cells_.sort();  // to avoid sorting in GetReferencedCells
-}
+FormulaAST::FormulaAST(std::unique_ptr<ASTImpl::Expr> root_expr, 
+    std::forward_list<Position> cells)
+    : root_expr_(std::move(root_expr)), cells_(std::move(cells)) {}
 
+// *Деструктор вынесен наружу для работы с unique_ptr
 FormulaAST::~FormulaAST() = default;

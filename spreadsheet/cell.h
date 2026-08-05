@@ -3,34 +3,43 @@
 #include "common.h"
 #include "formula.h"
 
-#include <functional>
-#include <unordered_set>
-
-class Sheet;
-
 class Cell : public CellInterface {
 public:
-    Cell(Sheet& sheet);
-    ~Cell();
+    explicit Cell(const SheetInterface& sheet) 
+        : type_(Type::Empty), sheet_(sheet), cell_(std::make_unique<EmptyCell>()) {}
+
+    ~Cell() override = default;
 
     void Set(std::string text);
-    void Clear();
+    void InvalidateCache();
 
-    Value GetValue() const override;
+    CellInterface::Value GetValue() const override;
     std::string GetText() const override;
     std::vector<Position> GetReferencedCells() const override;
 
-    bool IsReferenced() const;
+    enum Type { Empty, Text, Formula };
+    Cell::Type GetType() const;
 
 private:
-    class Impl;
-    class EmptyImpl;
-    class TextImpl;
-    class FormulaImpl;
+    struct EmptyCell {
+        explicit EmptyCell() {}
+    };
 
-    std::unique_ptr<Impl> impl_;
+    struct TextCell : EmptyCell {
+        explicit TextCell(std::string text) : text_(std::move(text)) {}
+        std::string text_;
+    };
 
-    // Добавьте поля и методы для связи с таблицей, проверки циклических 
-    // зависимостей, графа зависимостей и т. д.
+    struct FormulaCell : EmptyCell {
+        explicit FormulaCell(std::unique_ptr<FormulaInterface> formula)
+            : formula_(std::move(formula)), is_cached_(false) {}
 
+        std::unique_ptr<FormulaInterface> formula_;
+        FormulaInterface::Value cached_value_; 
+        bool is_cached_;
+    };
+    
+    Type type_;
+    const SheetInterface& sheet_;
+    std::unique_ptr<EmptyCell> cell_;
 };

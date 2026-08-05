@@ -26,6 +26,7 @@ struct Position {
     static const Position NONE;
 };
 
+// Размер области печати
 struct Size {
     int rows = 0;
     int cols = 0;
@@ -33,13 +34,35 @@ struct Size {
     bool operator==(Size rhs) const;
 };
 
+// Хэшер позиии
+namespace std {
+    template <>
+    struct hash<Position> {
+        size_t operator()(const Position& p) const noexcept {
+            // Константа из Boost.hash
+            constexpr size_t seed = 0x9e3779b97f4a7c15ULL; 
+            
+            size_t h1 = std::hash<int>{}(p.row);
+            size_t h2 = std::hash<int>{}(p.col);
+
+            size_t res = seed ^ h1;
+            res += (h2 ^ (h2 >> 33)) * 0xff51afd7ed558ccdULL;
+            res ^= res >> 33;
+            res *= 0xc4ceb9fe1a82b331ULL;
+            res ^= res >> 33;
+
+            return res;
+        }
+    };
+} // namespace
+
 // Описывает ошибки, которые могут возникнуть при вычислении формулы.
 class FormulaError {
 public:
     enum class Category {
         Ref,    // ссылка на ячейку с некорректной позицией
         Value,  // ячейка не может быть трактована как число
-        Div0,  // в результате вычисления возникло деление на ноль
+        Arithmetic,  // в результате вычисления возникло деление на ноль
     };
 
     FormulaError(Category category);

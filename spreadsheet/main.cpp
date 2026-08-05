@@ -1,6 +1,16 @@
+// Ссылка на урок: [Спринт 16/25: 16. (16.07.2026 - 13.08.2026) 🔴 → Тема 1/1: 
+// Проект "Электронная таблица" → Урок 12/16: Реализация таблицы целиком]
+// ( https://practicum.yandex.ru/trainer/cpp-plus-backend/lesson/20fc346b-3023-4f87-96b4-0889ee26d16a/task/0faa378d-a2b6-4fcd-b7f8-23d9bbf68bad/ )
+
+#include <limits>
+
 #include "common.h"
+#include "cell.h"
 #include "formula.h"
 #include "test_runner_p.h"
+
+#include <iostream>
+#include <cstdint> // uintptr_t 
 
 inline std::ostream& operator<<(std::ostream& output, Position pos) {
     return output << "(" << pos.row << ", " << pos.col << ")";
@@ -24,9 +34,8 @@ inline std::ostream& operator<<(std::ostream& output, const CellInterface::Value
 }
 
 namespace {
-std::string ToString(FormulaError::Category category) {
-    return std::string(FormulaError(category).ToString());
-}
+
+// Base tests:
 
 void TestPositionAndStringConversion() {
     auto testSingle = [](Position pos, std::string_view str) {
@@ -198,36 +207,36 @@ void TestErrorValue() {
     sheet->SetCell("E2"_pos, "A1");
     sheet->SetCell("E4"_pos, "=E2");
     ASSERT_EQUAL(sheet->GetCell("E4"_pos)->GetValue(),
-                 CellInterface::Value(FormulaError::Category::Value));
+                    CellInterface::Value(FormulaError::Category::Value));
 
     sheet->SetCell("E2"_pos, "3D");
     ASSERT_EQUAL(sheet->GetCell("E4"_pos)->GetValue(),
-                 CellInterface::Value(FormulaError::Category::Value));
+                    CellInterface::Value(FormulaError::Category::Value));
 }
 
-void TestErrorDiv0() {
+void TestErrorArithmetic() {
     auto sheet = CreateSheet();
 
     constexpr double max = std::numeric_limits<double>::max();
 
     sheet->SetCell("A1"_pos, "=1/0");
     ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(),
-                 CellInterface::Value(FormulaError::Category::Div0));
+                    CellInterface::Value(FormulaError::Category::Arithmetic));
 
     sheet->SetCell("A1"_pos, "=1e+200/1e-200");
     ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(),
-                 CellInterface::Value(FormulaError::Category::Div0));
+                    CellInterface::Value(FormulaError::Category::Arithmetic));
 
     sheet->SetCell("A1"_pos, "=0/0");
     ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(),
-                 CellInterface::Value(FormulaError::Category::Div0));
+                    CellInterface::Value(FormulaError::Category::Arithmetic));
 
     {
         std::ostringstream formula;
         formula << '=' << max << '+' << max;
         sheet->SetCell("A1"_pos, formula.str());
         ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(),
-                     CellInterface::Value(FormulaError::Category::Div0));
+                        CellInterface::Value(FormulaError::Category::Arithmetic));
     }
 
     {
@@ -235,7 +244,7 @@ void TestErrorDiv0() {
         formula << '=' << -max << '-' << max;
         sheet->SetCell("A1"_pos, formula.str());
         ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(),
-                     CellInterface::Value(FormulaError::Category::Div0));
+                        CellInterface::Value(FormulaError::Category::Arithmetic));
     }
 
     {
@@ -243,14 +252,14 @@ void TestErrorDiv0() {
         formula << '=' << max << '*' << max;
         sheet->SetCell("A1"_pos, formula.str());
         ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(),
-                     CellInterface::Value(FormulaError::Category::Div0));
+                        CellInterface::Value(FormulaError::Category::Arithmetic));
     }
 }
 
 void TestEmptyCellTreatedAsZero() {
     auto sheet = CreateSheet();
     sheet->SetCell("A1"_pos, "=B2");
-    ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(), CellInterface::Value(0));
+    ASSERT_EQUAL(sheet->GetCell("A1"_pos)->GetValue(), CellInterface::Value(0.0));
 }
 
 void TestFormulaInvalidPosition() {
@@ -347,10 +356,135 @@ void TestCellCircularReferences() {
     ASSERT(caught);
     ASSERT_EQUAL(sheet->GetCell("M6"_pos)->GetText(), "Ready");
 }
+
+// Additional tests:
+
+void TestPrint_Test1() {
+    auto sheet = CreateSheet();
+
+    sheet->SetCell("A1"_pos, "=(1+2)*3");
+    sheet->SetCell("B1"_pos, "=1+(2*3)");
+
+    sheet->SetCell("A2"_pos, "some");
+    sheet->SetCell("B2"_pos, "text");
+    sheet->SetCell("C2"_pos, "here");
+
+    sheet->SetCell("C3"_pos, "'and");
+    sheet->SetCell("D3"_pos, "'here");
+
+    sheet->SetCell("B5"_pos, "=1/0");
+    
+    Size s = sheet->GetPrintableSize();
+    Size expected_s {5, 4};
+    ASSERT_EQUAL(s, expected_s);
+
+    std::ostringstream texts;
+    sheet->PrintTexts(texts);
+    ASSERT_EQUAL(texts.str(), "=(1+2)*3\t=1+2*3\t\t\nsome\ttext\there\t\n\t\t'and\t'here\n\t\t\t\n\t=1/0\t\t\n");
+    
+    std::ostringstream values;
+    sheet->PrintValues(values);
+    ASSERT_EQUAL(values.str(), "9\t7\t\t\nsome\ttext\there\t\n\t\tand\there\n\t\t\t\n\t#ARITHM!\t\t\n");
+
+    sheet->ClearCell("B5"_pos);
+    s = sheet->GetPrintableSize();
+    expected_s = {3, 4};
+    ASSERT_EQUAL(s, expected_s);
+
+    std::ostringstream texts1;
+    sheet->PrintTexts(texts1);
+    ASSERT_EQUAL(texts1.str(), "=(1+2)*3\t=1+2*3\t\t\nsome\ttext\there\t\n\t\t'and\t'here\n");
+
+    std::ostringstream values1;
+    sheet->PrintValues(values1);
+    ASSERT_EQUAL(values1.str(), "9\t7\t\t\nsome\ttext\there\t\n\t\tand\there\n");
+}
+
+void TestPrint_Test2() {
+    auto sheet = CreateSheet();
+    auto cell = sheet->GetCell("A1"_pos);
+
+    ASSERT_EQUAL(cell, nullptr);
+}
+
+void TestPrint_Test14() {
+    auto sheet = CreateSheet();
+    sheet->SetCell("A1"_pos, "A1");
+    sheet->SetCell("B1"_pos, "B1");
+    sheet->SetCell("C1"_pos, "C1");
+
+    sheet->SetCell("A2"_pos, "A2");
+    sheet->SetCell("B2"_pos, "B2");
+    sheet->SetCell("C2"_pos, "C2");
+
+    sheet->SetCell("A3"_pos, "A3");
+    sheet->SetCell("B3"_pos, "B3");
+    sheet->SetCell("C3"_pos, "C3");
+
+    Size ps;
+    std::ostringstream texts;
+
+    // 3x3:
+    Size expected_3x3 {3, 3};
+
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_3x3);
+
+    sheet->PrintTexts(texts);
+
+    sheet->ClearCell("B2"_pos);
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_3x3);
+
+    sheet->PrintTexts(texts);
+
+    sheet->ClearCell("A2"_pos);
+    sheet->ClearCell("C2"_pos);
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_3x3);
+
+    sheet->PrintTexts(texts);
+
+    sheet->ClearCell("A1"_pos);
+    sheet->ClearCell("A3"_pos);
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_3x3);
+
+    sheet->PrintTexts(texts);
+
+    // 3x2:
+    Size expected_3x2 {3, 2};
+
+    sheet->ClearCell("C1"_pos);
+    sheet->ClearCell("C3"_pos);
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_3x2);
+
+    sheet->PrintTexts(texts);
+
+    // 1x2:
+    Size expected_1x2 {1, 2};
+
+    sheet->ClearCell("B3"_pos);
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_1x2);
+
+    sheet->PrintTexts(texts);
+
+    // 0x0:
+    Size expected_0x0 {0, 0};
+
+    sheet->ClearCell("B1"_pos);
+    ps = sheet->GetPrintableSize();
+    ASSERT_EQUAL(ps, expected_0x0);
+
+    sheet->PrintTexts(texts);
+}
 }  // namespace
 
 int main() {
     TestRunner tr;
+
     RUN_TEST(tr, TestPositionAndStringConversion);
     RUN_TEST(tr, TestPositionToStringInvalid);
     RUN_TEST(tr, TestStringToPositionInvalid);
@@ -363,11 +497,15 @@ int main() {
     RUN_TEST(tr, TestFormulaExpressionFormatting);
     RUN_TEST(tr, TestFormulaReferencedCells);
     RUN_TEST(tr, TestErrorValue);
-    RUN_TEST(tr, TestErrorDiv0);
+    RUN_TEST(tr, TestErrorArithmetic);
     RUN_TEST(tr, TestEmptyCellTreatedAsZero);
     RUN_TEST(tr, TestFormulaInvalidPosition);
     RUN_TEST(tr, TestPrint);
     RUN_TEST(tr, TestCellReferences);
     RUN_TEST(tr, TestFormulaIncorrect);
     RUN_TEST(tr, TestCellCircularReferences);
+
+    RUN_TEST(tr, TestPrint_Test1);
+    RUN_TEST(tr, TestPrint_Test2);
+    RUN_TEST(tr, TestPrint_Test14);
 }
