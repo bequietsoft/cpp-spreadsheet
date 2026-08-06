@@ -50,9 +50,11 @@ private:
     // Вспомогательные методы:
     bool ValidateCellPosition_(Position pos) const;
     bool ValidateCellsPositions_(const std::vector<Position>& positions) const;
-    Cell* FindCellRawPrt_(Position pos) const;
+    Cell* FindCellRAWPtr_(Position pos) const;
     
     enum PrintMode { VALUES, TEXTS };
     void Print_(std::ostream& output, PrintMode mode) const;
-    void RecalculateBoundingBox_();
+
+    enum RecalculateBoundingBoxMode { SET, CLEAR };
+    void RecalculateBoundingBox_(Position pos, RecalculateBoundingBoxMode mode);
 };

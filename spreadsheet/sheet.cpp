@@ -36,20 +36,17 @@ void Sheet::SetCell(Position pos, std::string text) {
     cells_[pos]->Set(std::move(text));
 
     InvalidateCellDependents_(pos);
-
-    // Обновление границ печатной области
-    if (pos.row > bounding_box_.rows) bounding_box_.rows = pos.row;
-    if (pos.col > bounding_box_.cols) bounding_box_.cols = pos.col;
+    RecalculateBoundingBox_(pos, RecalculateBoundingBoxMode::SET);
 }
 
 const CellInterface* Sheet::GetCell(Position pos) const {
     ValidateCellPosition_(pos);
-    return FindCellRawPrt_(pos); 
+    return FindCellRAWPtr_(pos); 
 }
 
 CellInterface* Sheet::GetCell(Position pos) {
     ValidateCellPosition_(pos);
-    return FindCellRawPrt_(pos); 
+    return FindCellRAWPtr_(pos); 
 }
 
 // Утилиты:
@@ -58,13 +55,10 @@ void Sheet::ClearCell(Position pos) {
     ValidateCellPosition_(pos);
     InvalidateCellDependents_(pos);
 
-    auto cell = FindCellRawPrt_(pos);
+    auto cell = FindCellRAWPtr_(pos);
     if (cell) cells_[pos] = nullptr;
 
-    // Полный пересчет границ печатной области
-    if (pos.row == bounding_box_.rows || pos.col == bounding_box_.cols) {
-        RecalculateBoundingBox_();
-    }
+    RecalculateBoundingBox_(pos, RecalculateBoundingBoxMode::CLEAR);
 }
 
 Size Sheet::GetPrintableSize() const {
@@ -173,7 +167,7 @@ void Sheet::InvalidateCellDependents_(Position pos) {
     if (!deps) return;
 
     for (const Position& dep_pos : *deps) {
-        auto dep_cell = FindCellRawPrt_(dep_pos);
+        auto dep_cell = FindCellRAWPtr_(dep_pos);
         if (dep_cell) dep_cell->InvalidateCache();
     }
 }
@@ -200,7 +194,7 @@ void Sheet::AddCellDependents_(Position pos, const std::vector<Position>& new_re
     for (const auto& ref_pos : new_refs) {
         dependents_[ref_pos].insert(pos); 
 
-        auto ref_cell = FindCellRawPrt_(ref_pos);
+        auto ref_cell = FindCellRAWPtr_(ref_pos);
         if (!ref_cell) {
             cells_[ref_pos] = std::make_unique<Cell>(*this);
         }
@@ -223,7 +217,7 @@ bool Sheet::ValidateCellsPositions_(const std::vector<Position>& positions) cons
     return true;
 }
 
-Cell* Sheet::FindCellRawPrt_(Position pos) const {
+Cell* Sheet::FindCellRAWPtr_(Position pos) const {
     auto it = cells_.find(pos);
     return it == cells_.end() ? nullptr : it->second.get();
 }
@@ -235,7 +229,7 @@ void Sheet::Print_(std::ostream& output, PrintMode mode) const {
         for (int col = 0; col < ps.cols; ++col) {
             if (col > 0) output << '\t';
 
-            auto cell = FindCellRawPrt_({row, col});
+            auto cell = FindCellRAWPtr_({row, col});
             if (!cell) continue;
                 
             auto type = cell->GetType();
@@ -254,14 +248,25 @@ void Sheet::Print_(std::ostream& output, PrintMode mode) const {
     }
 }
 
-void Sheet::RecalculateBoundingBox_() {
-    bounding_box_ = {-1, -1};
-    for (const auto& [pos, cell_uptr] : cells_) {
-        if (!cell_uptr) continue;
-        if (cell_uptr.get()->GetText() == "") continue;
 
-        bounding_box_.rows = std::max(bounding_box_.rows, pos.row);
-        bounding_box_.cols = std::max(bounding_box_.cols, pos.col);
+void Sheet::RecalculateBoundingBox_(Position pos, RecalculateBoundingBoxMode mode) {
+    if (mode == RecalculateBoundingBoxMode::SET) {
+        if (pos.row > bounding_box_.rows) bounding_box_.rows = pos.row;
+        if (pos.col > bounding_box_.cols) bounding_box_.cols = pos.col;
+        return;
+    }
+
+    if (mode == RecalculateBoundingBoxMode::CLEAR) {
+        if (pos.row != bounding_box_.rows && pos.col != bounding_box_.cols) return;
+        // Полный пересчет границ печатной области
+        bounding_box_ = {-1, -1};
+        for (const auto& [pos, cell_uptr] : cells_) {
+            if (!cell_uptr) continue;
+            if (cell_uptr.get()->GetText() == "") continue;
+
+            bounding_box_.rows = std::max(bounding_box_.rows, pos.row);
+            bounding_box_.cols = std::max(bounding_box_.cols, pos.col);
+        }
     }
 }
 
